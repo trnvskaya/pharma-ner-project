@@ -50,7 +50,7 @@ def main():
 
     print(f"Micro  P/R/F1: {precision_score(gold_posts, pred_posts):.3f} / "
           f"{recall_score(gold_posts, pred_posts):.3f} / {f1_score(gold_posts, pred_posts):.3f}\n")
-    print(classification_report(gold_posts, pred_posts, digits=3))
+    print(classification_report(gold_posts, pred_posts, digits=3, zero_division=0))
 
 
 if __name__ == "__main__":
