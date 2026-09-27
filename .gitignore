@@ -4,3 +4,7 @@ __pycache__/
 *.csv
 *.txt
 *.ann
+*.pt
+*.bin
+*.safetensors
+out/**/checkpoint-*/

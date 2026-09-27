@@ -1,11 +1,29 @@
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 from torch.optim import AdamW
 from pathlib import Path
 from seqeval.metrics import f1_score
 
 from dataset import build_vocabs, CADECDataset, collate_fn, read_conll, UNK_TOKEN
 from model import BiLSTM_CRF
+
+
+def compute_oversample_weights(dataset: CADECDataset, tag_vocab, boost_labels=("Disease", "Symptom"), boost_factor=5.0):
+    """One weight per training post: boost_factor if it contains at least one
+    entity of a rare/low-support label, else 1.0. Fed into a
+    WeightedRandomSampler so those posts get drawn (with replacement) more
+    often per epoch -- more gradient signal on the few examples that exist,
+    without touching the data on disk or the dev/test splits."""
+    boost_tag_ids = {
+        tag_vocab.w2i[t] for t in tag_vocab.w2i
+        if t.startswith("B-") and t[2:] in boost_labels
+    }
+    weights = []
+    for _, tag_indices, _ in dataset.data:
+        has_rare = any(t.item() in boost_tag_ids for t in tag_indices)
+        weights.append(boost_factor if has_rare else 1.0)
+    return weights
+
 
 def evaluate(model, dev_path, word_vocab, tag_vocab, char_vocab, device):
     model.eval()
@@ -42,6 +60,7 @@ def main():
     BATCH_SIZE = 32
     EPOCHS = 16
     LR = 1.5e-3
+    RARE_BOOST_FACTOR = 5.0  # try 3-8 if you want to tune it
 
     data_dir = Path("out")
     train_path = data_dir / "train.conll"
@@ -51,7 +70,13 @@ def main():
 
     word_vocab, tag_vocab, char_vocab = build_vocabs(train_path)
     train_dataset = CADECDataset(train_path, word_vocab, tag_vocab, char_vocab)
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, collate_fn=collate_fn)
+
+    weights = compute_oversample_weights(train_dataset, tag_vocab, boost_factor=RARE_BOOST_FACTOR)
+    n_boosted = sum(1 for w in weights if w > 1.0)
+    print(f"Oversampling: {n_boosted}/{len(weights)} train posts contain Disease/Symptom, "
+          f"boosted {RARE_BOOST_FACTOR}x")
+    sampler = WeightedRandomSampler(weights, num_samples=len(train_dataset), replacement=True)
+    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, sampler=sampler, collate_fn=collate_fn)
 
     # Initialize model without pretrained embeddings
     model = BiLSTM_CRF(

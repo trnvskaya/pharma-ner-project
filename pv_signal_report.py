@@ -1,32 +1,25 @@
 """
 Pharmacovigilance-style signal detection (PRR) on top of extracted
 Drug/ADR entities -- no drug-label reference data needed, everything is
-computed from co-occurrence patterns within your own corpus (same idea
-used by regulators screening spontaneous-report databases like FAERS).
+computed from co-occurrence patterns within your own corpus.
 
-For each (drug, adr) pair that co-occurs in at least `min_count` posts,
-we build the 2x2 contingency table:
-
-                adr present   adr absent
-    drug present     a             b
-    drug absent      c             d
-
-and compute:
-    PRR   = (a / (a+b)) / (c / (c+d))
-    chi2  = Yates-corrected chi-square for that table
-
-Signal rule (common MHRA-style screening threshold):
-    PRR >= 2  AND  chi2 >= 4  AND  co-occurrence count >= min_count
-
-This can run on GOLD entities (to sanity-check the method, as done here)
-or on a trained model's PREDICTED entities -- same input shape either way:
-    records: dict[post_id -> list of (label, text)]
+Can run on:
+  1) GOLD entities straight from original/*.ann
+  2) MODEL PREDICTIONS from a CoNLL file (e.g. out/dev.ensemble_weighted.pred.conll)
 
 Usage:
+    # On model predictions:
+    python pv_signal_report.py --pred out/dev.ensemble_weighted.pred.conll --min_count 3
+
+    # On gold annotations:
     python pv_signal_report.py --cadec_root data --min_count 3
+
+    # Also dump the full table to CSV for plotting:
+    python pv_signal_report.py --pred out/test.ensemble_weighted.pred.conll --min_count 2 --out_csv out/prr_table.csv
 """
 
 import argparse
+import csv
 from collections import defaultdict
 from pathlib import Path
 
@@ -35,10 +28,70 @@ def normalize(text: str) -> str:
     return text.strip().lower()
 
 
+def extract_entities_from_tokens(words, tags):
+    """Reconstructs multi-token BIO entities into coherent text strings."""
+    entities = []
+    current_tokens = []
+    current_label = None
+
+    for word, tag in zip(words, tags):
+        if tag.startswith("B-"):
+            if current_label and current_tokens:
+                entities.append((current_label, " ".join(current_tokens)))
+            current_label = tag[2:]
+            current_tokens = [word]
+        elif tag.startswith("I-"):
+            label = tag[2:]
+            if label == current_label:
+                current_tokens.append(word)
+            else:
+                if current_label and current_tokens:
+                    entities.append((current_label, " ".join(current_tokens)))
+                current_label = label
+                current_tokens = [word]
+        else:
+            if current_label and current_tokens:
+                entities.append((current_label, " ".join(current_tokens)))
+            current_label = None
+            current_tokens = []
+
+    if current_label and current_tokens:
+        entities.append((current_label, " ".join(current_tokens)))
+
+    return entities
+
+
+def load_entities_from_conll(pred_path: Path):
+    records = {}
+    current_words = []
+    current_tags = []
+    post_idx = 1
+
+    with open(pred_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                if current_words:
+                    post_id = f"post_{post_idx}"
+                    records[post_id] = extract_entities_from_tokens(current_words, current_tags)
+                    post_idx += 1
+                    current_words = []
+                    current_tags = []
+                continue
+            parts = line.split("\t")
+            if len(parts) == 2:
+                word, tag = parts
+                current_words.append(word)
+                current_tags.append(tag)
+
+        if current_words:
+            post_id = f"post_{post_idx}"
+            records[post_id] = extract_entities_from_tokens(current_words, current_tags)
+
+    return records
+
+
 def load_entities_from_ann(cadec_root: Path):
-    """Gold entities straight from original/*.ann, reusing the same parser
-    as cadec_to_bio.py. Swap this loader for one reading model predictions
-    once you have a trained NER model -- everything downstream is unchanged."""
     from cadec_to_bio import parse_ann_file
 
     text_dir, ann_dir = cadec_root / "text", cadec_root / "original"
@@ -51,7 +104,6 @@ def load_entities_from_ann(cadec_root: Path):
 
 
 def build_post_sets(records):
-    """post_id -> (set of normalized drug mentions, set of normalized adr mentions)"""
     post_sets = {}
     for post_id, entities in records.items():
         drugs = {normalize(t) for lbl, t in entities if lbl == "Drug"}
@@ -114,17 +166,36 @@ def print_table(rows, top_n=20):
         print(f"{r['drug'][:19]:20s}{r['adr'][:19]:20s}{r['co_reports']:5d}{r['prr']:8.2f}{r['chi2']:8.2f}{flag}")
 
 
+def write_csv(rows, out_path: Path):
+    with out_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["drug", "adr", "co_reports", "prr", "chi2", "signal"])
+        writer.writeheader()
+        writer.writerows(rows)
+    print(f"Full PRR table written -> {out_path} ({len(rows)} rows)")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--cadec_root", type=Path, default=Path("data"))
+    ap.add_argument("--pred", type=Path, default=None, help="Path to predicted CoNLL file")
+    ap.add_argument("--cadec_root", type=Path, default=Path("data"), help="Path to gold CADEC root")
     ap.add_argument("--min_count", type=int, default=3)
     ap.add_argument("--top_n", type=int, default=20)
+    ap.add_argument("--out_csv", type=Path, default=None, help="Optionally dump the full table to CSV (for plotting)")
     args = ap.parse_args()
 
-    records = load_entities_from_ann(args.cadec_root)
+    if args.pred:
+        print(f"Running PRR signal detection on PREDICTIONS: {args.pred}")
+        records = load_entities_from_conll(args.pred)
+    else:
+        print(f"Running PRR signal detection on GOLD annotations from: {args.cadec_root}")
+        records = load_entities_from_ann(args.cadec_root)
+
     post_sets = build_post_sets(records)
     rows = compute_prr_table(post_sets, min_count=args.min_count)
     print_table(rows, top_n=args.top_n)
+
+    if args.out_csv:
+        write_csv(rows, args.out_csv)
 
 
 if __name__ == "__main__":
