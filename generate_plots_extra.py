@@ -34,10 +34,10 @@ AXIS_STYLE = dict(linecolor="#CFD8DC", linewidth=1, ticks="outside", ticklen=4, 
 # FIGURE 3: Strict vs. Relaxed F1 (test set)
 # -------------------------------------------------------------
 STRICT_RELAXED_DATA = [
-    {"Model": "BiLSTM-CRF", "Strict": 0.572, "Relaxed": 0.773},
-    {"Model": "BioBERT v2", "Strict": 0.645, "Relaxed": 0.828},
-    {"Model": "PubMedBERT", "Strict": 0.659, "Relaxed": 0.834},
-    {"Model": "Weighted Ensemble", "Strict": 0.666, "Relaxed": 0.842},
+    {"Model": "BiLSTM-CRF", "Strict": 0.572, "Relaxed": 0.743},
+    {"Model": "BioBERT v2", "Strict": 0.645, "Relaxed": 0.796},
+    {"Model": "PubMedBERT", "Strict": 0.659, "Relaxed": 0.806},
+    {"Model": "Weighted Ensemble", "Strict": 0.666, "Relaxed": 0.814},
 ]
 df_sr = pd.DataFrame(STRICT_RELAXED_DATA)
 
